@@ -374,6 +374,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     var rustHoldsTab: Bool { runtime.pageSession != nil && hostedPage?.hasTab == true }
     var rustHoldsRow: Bool { drawsRustPage && hostedPage?.hasRow == true }
+    var rustBusy: Bool? { drawsRustPage ? hostedPage?.showsBusy : nil }
     func pathOpacity(_ e: Element) -> Double? { drawsRustPage ? hostedPage?.shownOpacity(of: e) ?? 0 : nil }
     func indicator(_ e: Element) -> Double { drawsRustPage ? hostedPage?.shownOpacity(of: e, indicator: true) ?? 0 : painter.indicator(e) }
     func rustSide(of toggle: Element, turnedTo side: Bool? = nil) -> Bool? { hostedPage?.side(of: toggle, turnedTo: side) }
@@ -463,6 +464,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var rustRowHole: Int? { nil }
     var rustHoldsTab: Bool { false }
     var rustHoldsRow: Bool { false }
+    var rustBusy: Bool? { nil }
     func rustSide(of toggle: Element, turnedTo side: Bool? = nil) -> Bool? { nil }
     var rustMovesList: Bool { false }
     var drawsRustPage: Bool { false }

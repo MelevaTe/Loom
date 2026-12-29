@@ -31,8 +31,7 @@ for _ in 0..<20 {
         frame &+= next(12) == 0 ? 2 : UInt32(next(2))
         if next(3) == 0 { isBusy.toggle() }
         if next(5) == 0 { isCovered.toggle() }
-        busy.follow(frame)
-        busy.update(busy: isBusy, generation: next(3), isCovered: isCovered, at: time)
+        busy.update(frame: frame, busy: isBusy, generation: next(3), isCovered: isCovered, at: time)
         let added = (0..<[0, 0, 0, 1, 1, 9][next(6)]).map { _ in ["", "Ann", "Ben", "Cleo"][next(4)] }
         let cleared = next(20) == 0
         if cleared { told.clear() }

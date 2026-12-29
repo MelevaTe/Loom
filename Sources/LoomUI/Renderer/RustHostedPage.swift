@@ -54,7 +54,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
     private var slides: [(row: ElementLink, move: [Value])] = [], ghosts: [AnyHashable: (row: Int, until: Double)] = [:], hasTurned = false, slotsMoved = false, drafts: [Value] = [], raised: [Set<Value>] = [], found: [Value] = [], followed: Double??
     private var uncovered: [ObjectIdentifier: Double] = [:], hasStepped = false
     private weak var runtime: LoomRustSession?
-    private(set) var isMoving = false, clearsTokens = false, deadline = Double.infinity
+    private(set) var isMoving = false, showsBusy = false, clearsTokens = false, deadline = Double.infinity
     private(set) var listsMoved = false, scrollGeneration = 0, scrolls: [LoomRustScroll] = [], surface: Surface?
     private var marked: [Value]?, rowCounts: [ObjectIdentifier: Int] = [:]
     private(set) var raisedScrolls: [ObjectIdentifier] = []
@@ -869,7 +869,7 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         pagerStepped = true
         let moved = time == nil ? nil : zip(scrolls, motion.scrolls).first { $0.instance == $1.instance && $0.node == $1.node && $0.offset.y != $1.offset.y }
         if hasRow, motion.flags & 32 == 0, let runtime { _ = session?.adoptFrames(runtime) }
-        (hasRow, clearsTokens) = (motion.flags & 32 != 0, motion.flags & 64 != 0)
+        (showsBusy, hasRow, clearsTokens) = (motion.flags & 2 != 0, motion.flags & 32 != 0, motion.flags & 64 != 0)
         if runtime?.pageSession != nil, runtime?.document.meta["tabGroup"] != nil, var reply = observe([.string("tabState")]), let tab = reply.byte() {
             (hasTab, holdsTab) = (tab & 1 != 0, tab & 2 != 0)
         }

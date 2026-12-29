@@ -15,12 +15,9 @@ struct BusySpeech {
 
     var next: Double? { [starts?.time, ends].compactMap { $0 }.min() }
 
-    mutating func follow(_ frame: UInt32) {
+    mutating func update(frame: UInt32, busy: Bool, generation: Int, isCovered: Bool, at time: Double) {
         if let last = self.frame, frame &- last > 1 { self = BusySpeech() }
         self.frame = frame
-    }
-
-    mutating func update(busy: Bool, generation: Int, isCovered: Bool, at time: Double) {
         switch announcement.update(busy: busy, generation: generation) {
         case let .schedule(token): starts = (token, time + Self.delay)
         case .done: (word, ends) = isCovered ? (nil, nil) : (.done, time + Self.staysDone)
@@ -45,9 +42,8 @@ extension Screen {
     func busyNodes(at time: Double, frame: UInt32 = loom_access_frame(), readsSensitive: Bool = loom_access_screen_reader()) -> (nodes: [Access.Node], next: Double?) {
         var nodes: [Access.Node] = [], next: Double?
         for screen in documents where screen.runtime.hasBusy && !sequence(first: screen, next: \.parent).contains(where: \.isOutsideAccess) {
-            screen.busySpeech.follow(frame)
-            let busy = screen.runtime.hasBeenBusy && LoomBusyAnnouncement.containsBusy(screen.runtime.root)
-            screen.busySpeech.update(busy: busy, generation: screen.runtime.busyGeneration, isCovered: screen.isCovered(readsSensitive: readsSensitive), at: time)
+            let busy = screen.rustBusy ?? (screen.runtime.hasBeenBusy && LoomBusyAnnouncement.containsBusy(screen.runtime.root))
+            screen.busySpeech.update(frame: frame, busy: busy, generation: screen.runtime.busyGeneration, isCovered: screen.isCovered(readsSensitive: readsSensitive), at: time)
             next = [next, screen.busySpeech.next].compactMap { $0 }.min()
             guard let word = screen.busySpeech.word else { continue }
             nodes.append(Access.Node(element: screen.runtime.root, screen: screen, part: .max, role: .text, label: screen.spokenWord(word.rawValue), speaks: true))

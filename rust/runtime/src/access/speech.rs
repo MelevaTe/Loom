@@ -1,4 +1,4 @@
-use super::{actions::holds, key, time_fields::word};
+use super::{actions::holds, key};
 use crate::session::Session;
 use crate::values::Result;
 use std::collections::VecDeque;
@@ -61,6 +61,12 @@ impl BusyWord {
             Self::Loading => "Loading",
             Self::Done => "Done",
         }
+    }
+
+    pub(super) fn spoken(self, session: &Session<'_>) -> String {
+        let word = self.name();
+        let key = format!("VoiceOver.Common.{word}");
+        session.translated_text(&key).filter(|name| name != &key).unwrap_or_else(|| word.to_owned())
     }
 }
 
@@ -148,7 +154,7 @@ impl PageSpeech {
             let is_busy = self.is_busy(session)?;
             self.busy.follow(frame);
             self.busy.update(is_busy, is_covered, time);
-            lines.extend(self.busy.word().map(|said| (u32::MAX, word(session, said.name()))));
+            lines.extend(self.busy.word().map(|said| (u32::MAX, said.spoken(session))));
         }
         lines.extend(self.said.lines_at(time).map(|(part, text)| (part, text.to_owned())));
         let next = self.busy.next().into_iter().chain(self.said.next()).min_by(f64::total_cmp);

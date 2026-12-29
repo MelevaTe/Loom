@@ -2,8 +2,7 @@ use super::actions::{acts, last, offered_actions, properties, waits};
 use super::allowed::{Allowed, allowed};
 use super::links::linked_text;
 use super::segments::segments;
-use super::time_fields::word;
-use super::{AccessNode, Role, items, key, trim};
+use super::{AccessNode, BusyWord, Role, items, key, trim};
 use crate::controls::Point;
 use crate::display::Scene;
 use crate::layout::page::{PageLayout, TextHost};
@@ -496,7 +495,7 @@ impl<P: ToldPlaces> Teller<'_, '_, P> {
         row.actions.clear();
         let tells = row.range.is_none() || kind == Kind::StepSlider || row.part == 0 && !row.value.is_empty();
         if row.on.is_none() && tells && self.places.is_interactive(row.instance) {
-            let loading = word(self.session, "Loading");
+            let loading = BusyWord::Loading.spoken(self.session);
             row.value = if row.value.is_empty() { loading } else { format!("{}, {loading}", row.value) };
         }
     }

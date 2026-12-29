@@ -14,7 +14,7 @@ recording = repo / "rust/runtime/tests/fixtures/speech.txt"
 busy = (repo / "Sources/LoomUI/Renderer/BusySpeech.swift").read_text(encoding="utf-8")
 told = (repo / "Sources/LoomUI/Renderer/Announcements.swift").read_text(encoding="utf-8")
 (out / "BusySpeech.swift").write_text(busy[busy.index("struct BusySpeech {"):busy.index("extension Screen {")], encoding="utf-8")
-(out / "Announcements.swift").write_text(told.replace("import LoomCore\n", "").replace("public ", ""), encoding="utf-8")
+(out / "Announcements.swift").write_text(told.replace("import LoomCore\n", "import Foundation\n").replace("public ", ""), encoding="utf-8")
 word = (repo / "Sources/LoomCore/BusyAnnouncement.swift").read_text(encoding="utf-8")
 (out / "BusyAnnouncement.swift").write_text(word.replace("public ", ""), encoding="utf-8")
 (out / "main.swift").write_text(Path(__file__).with_suffix("").joinpath("driver.swift").read_text(encoding="utf-8"), encoding="utf-8")

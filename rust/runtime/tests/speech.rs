@@ -37,10 +37,13 @@ struct Reader {
 
 impl Reader {
     fn open(row: usize, names: &[(&str, &str)]) -> Self {
+        let names = Translations::new(names.iter().copied()).unwrap();
+        Self::with_environment(row, Environment::default().with_translations(Arc::new(names)))
+    }
+
+    fn with_environment(row: usize, environment: Environment<'static>) -> Self {
         let hex = include_str!("fixtures/speech-pages.txt").lines().nth(row).unwrap();
         let data: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
-        let names = Translations::new(names.iter().copied()).unwrap();
-        let environment = Environment::default().with_translations(Arc::new(names));
         let surface = Surface { viewport: Size { width: 300., height: 300. }, accessibility: true, ..Surface::default() };
         let page = Page::open_owned_with_environment(&data, Trust::App, &[], &[], environment, surface, &mut Host).unwrap();
         Self { page, surface, frame: 0 }
@@ -144,6 +147,19 @@ fn a_page_says_the_words_of_the_app() {
     assert_eq!([0., 1.].map(|time| reader.hears(time).0), [vec![], vec!["Lädt".to_owned()]]);
     reader.set(WAITING, false);
     assert_eq!(reader.hears(2.).0, ["Fertig"]);
+}
+
+#[test]
+fn a_page_asks_the_host_for_busy_words_and_falls_back_when_it_returns_the_key() {
+    let environment = Environment::default().with_translation_lookup(|key| {
+        Some(if key == "VoiceOver.Common.Loading" { "Lädt" } else { key }.to_owned())
+    });
+    let mut reader = Reader::with_environment(0, environment);
+    reader.set(WAITING, true);
+    assert_eq!(reader.hears(0.), said(&[], Some(0.25)));
+    assert_eq!(reader.hears(0.25), said(&["Lädt"], None));
+    reader.set(WAITING, false);
+    assert_eq!(reader.hears(1.), said(&["Done"], Some(3.)));
 }
 
 #[test]
