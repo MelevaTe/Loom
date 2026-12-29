@@ -1287,6 +1287,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             if resized { placedForInput = nil; renderer.resizeRoot(CGRect(origin: .zero, size: bounds.size)); raisedView?.fit(bounds); belowView?.fit(bounds) }
             syncRustPage(.update)
             for p in plugins where listens(p) { p.didRender(self) }
+            traceFrame?(self)
             if changed && rustDeferredLayout { onUpdate?(metrics) }
             return
         }
@@ -1372,7 +1373,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         renderer.slideCurve = nil
         if !plugins.isEmpty { for p in plugins where !presentsPageScenes || (p as? LoomPageScene)?.usesPageScene != true { p.didRender(self) } }
         if !rowPinFollowers.isEmpty { notePinnedRowsRendered() }
-        traceFrame?(self)
         if hasTooltips, !isLiveResizing { syncTooltips() }
         placeFocusRing()
         if raisedView != nil { syncRaisedView(animation: animation) }
@@ -1408,6 +1408,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         anchoredPopover?.refreshAnchor(settled: !contentResized)
         updating = wasUpdating
         syncRustPage(first ? .open : .update, swift: (t3 - t0) * 1000)
+        traceFrame?(self)
         onUpdate?(metrics)
         checkLoadMore()
     }
