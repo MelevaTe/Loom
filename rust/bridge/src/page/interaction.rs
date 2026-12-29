@@ -913,7 +913,12 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
         };
         (nodes, row, action, live.surface.now)
     } else {
-        let &[value, Input::Text(text), x, y, width, height, now] = rest else { return None };
+        let &[value, given, x, y, width, height, now] = rest else { return None };
+        let (swipe, text) = match given {
+            Input::Text(text) => (None, text),
+            Input::List(&[Input::Text(id), Input::Text(text)]) => (Some(id), text),
+            _ => return None,
+        };
         let area = Frame { x: scalar(x)?, y: scalar(y)?, width: scalar(width)?, height: scalar(height)? };
         let (mut nodes, rows) = live.page.told_nodes(&host, area, &mut live.metrics, Some(at)).ok()??;
         let mut candidates = rows.iter().filter(|item| item.part == part && item.media.is_none());
@@ -963,7 +968,7 @@ fn act_spoken(live: &mut super::LivePage, part: u32, mode: u32, args: &[Input<'_
             }
             7 => {
                 let n = scalar(value)?;
-                if n < 0. || n.fract() != 0. || n >= item.actions.len() as f64 { return None }
+                if n < 0. || n.fract() != 0. || item.actions.get(n as usize).is_none_or(|(name, id)| name != text || id.as_deref() != swipe) { return None }
                 loom_runtime::access::offered_actions(snapshot.session, snapshot.layout, at).ok()?.get(n as usize)?.action
             }
             8 if allowed(Allowed::FOCUS) && !item.secret => {
@@ -4860,6 +4865,84 @@ up 210 10 | press(false,210,10) tap(210,10) | - | -";
         let data = find::<Vec<u8>>(answer.id).unwrap().to_vec();
         assert!(crate::free(answer.id));
         data
+    }
+
+    #[test]
+    fn a_shown_rectangle_stops_following_a_name_that_becomes_ambiguous() {
+        use Input::{Bool, Double, Int, List, Null, Text};
+        let id = hosted(r#"state doubled = false
+            VStack(alignment: .leading, spacing: 0) {
+                Rect().frame(width: 60, height: 40).id("tab").onTap { doubled = true }.onHover { emit("hover", hovering) }
+                if doubled { Rect().frame(width: 20, height: 10).id("tab") }
+                Spacer()
+            }.fillWidth().fillHeight()"#);
+        let rect = || crate::page::queries::query(id, &[Text("rect"), Text("tab"), Bool(false), Null, Double(0.)]);
+        let present = || assert!(crate::page_presented(id, crate::with_page_snapshot(id, |s| s.revision).unwrap()));
+        reported(id, 1., &[List(&[Int(2), Int(150), Int(20), Null, Bool(false)])]);
+        present();
+        assert!(rect().is_some());
+        reported(id, 2., &[List(&[Int(0), Int(20), Int(20), Int(1)])]);
+        reported(id, 2.1, &[List(&[Int(1), Int(20), Int(20), Null, Bool(false)])]);
+        present();
+        reported(id, 3., &[List(&[Int(2), Int(20), Int(20), Null, Bool(false)])]);
+        assert!(rect().is_none());
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_rect_stays_the_shown_one_until_the_next_frame_and_no_longer() {
+        use Input::{Bool, Double, Int, List, Null, Text};
+        let id = hosted(r#"state step = 0
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    Rect().frame(width: 60, height: 40).onHover { emit("hoverTab", hovering) }.onTap { step += 1 }
+                    if step > 0 { Rect().frame(width: 20, height: 40) }
+                }.id("tabs")
+                if step == 0 { Rect().frame(width: 30, height: 10).id("badge").transition("opacity") }
+                Rect().frame(width: 40, height: 10).id(step < 2 ? "name" : "old")
+                Rect().frame(width: 50, height: 10).id(step < 2 ? "other" : "name")
+                Rect().frame(width: 200, height: 40).hidden(step > 0).id("veil")
+                Spacer()
+            }.fillWidth().fillHeight()"#);
+        let rect = |name, skips_hidden| crate::page::queries::query(id, &[Text("rect"), Text(name), Bool(skips_hidden), Null, Double(0.)])
+            .map(|rect| [0, 8, 16].map(|at| f64::from_le_bytes(rect[at..at + 8].try_into().unwrap())));
+        let all = || (["tabs", "badge", "name", "absent"].map(|name| rect(name, false)), rect("veil", true).is_some());
+        let revision = || crate::with_page_snapshot(id, |s| s.revision).unwrap();
+        let present = || assert!(crate::page_presented(id, revision()));
+        let hover = |now, x| { reported(id, now, &[List(&[Int(2), Int(x), Int(20), Null, Bool(false)])]); };
+        let tap = |now| {
+            reported(id, now, &[List(&[Int(0), Int(20), Int(20), Int(1)])]);
+            reported(id, now + 0.1, &[List(&[Int(1), Int(20), Int(20), Null, Bool(false)])]);
+        };
+        hover(1., 150);
+        assert_eq!(all(), ([None; 4], false));
+        present();
+        let first = ([Some([0., 0., 60.]), Some([0., 40., 30.]), Some([0., 50., 40.]), None], true);
+        assert_eq!(all(), first);
+        let shown = revision();
+        hover(2., 20);
+        assert_ne!(revision(), shown);
+        assert_eq!(all(), first);
+        present();
+        assert_eq!(all(), first);
+
+        tap(3.);
+        assert_eq!(all(), first);
+        present();
+        hover(4., 150);
+        let second = ([Some([0., 0., 80.]), None, Some([0., 40., 40.]), None], false);
+        assert_eq!(all(), second);
+        present();
+        assert_eq!(all(), second);
+
+        tap(5.);
+        assert_eq!(all(), second);
+        present();
+        hover(6., 150);
+        assert_eq!(all().0[2], None);
+        present();
+        assert_eq!(all().0[2], Some([0., 50., 50.]));
+        assert!(crate::free(id));
     }
 
     #[test]

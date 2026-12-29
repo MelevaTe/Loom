@@ -37,6 +37,8 @@ macro_rules! numbers {
 
 numbers!(usize u8 u16 u32 u64 i8 i16 i32 i64 f32 f64);
 
+use crate::reels::{self, LoomReel, LoomReelAsk};
+
 fn guard<R>(failed: R, work: impl FnOnce() -> R) -> R {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
         forget(payload);
@@ -340,6 +342,8 @@ crate::border! {
     answer loom_page_fill = crate::page::fill;
     answer loom_compiler_highlight = crate::compiler::highlight;
     answer loom_compiler_format = crate::compiler::format;
+    answer loom_shader_source = crate::shader::metal_source;
+    answer loom_shader_diagnostic = crate::shader::metal_diagnostic;
     answer loom_page_compile_plan = crate::page::compile_plan;
     answer loom_expression_prepare = crate::page::expression::prepare;
     answer loom_markdown_template = crate::markdown::template;
@@ -3999,10 +4003,12 @@ extern "C" fn loom_particle_fade(
 }
 
 use crate::pose::{
-    self, LoomJointKey, LoomJointTrack, LoomPoseJoint, LoomPoseSample,
+    self, LoomJointKey, LoomJointTrack, LoomPoseBounds, LoomPoseBox, LoomPoseJoint, LoomPoseReach,
+    LoomPoseSample,
 };
+use loom_terrain_particles::rig_math::Mat4;
 
-numbers!(LoomJointTrack LoomJointKey LoomPoseJoint LoomPoseSample [u8; 4]);
+numbers!(LoomJointTrack LoomJointKey LoomPoseBounds LoomPoseBox LoomPoseJoint LoomPoseSample Mat4 [u8; 4]);
 
 #[unsafe(no_mangle)]
 extern "C" fn loom_pose_clip(
@@ -4041,12 +4047,16 @@ extern "C" fn loom_pose_set(
     count: usize,
     clips: *const u64,
     length: usize,
+    boxes: *const LoomPoseBox,
+    box_count: usize,
 ) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || {
         lend(joints, count, |joints| {
-            lend(clips, length, |clips| match (joints, clips) {
-                (Some(joints), Some(clips)) => pose::set(joints, clips),
-                _ => REFUSED_ANSWER,
+            lend(clips, length, |clips| {
+                lend(boxes, box_count, |boxes| match (joints, clips, boxes) {
+                    (Some(joints), Some(clips), Some(boxes)) => pose::set(joints, clips, boxes),
+                    _ => REFUSED_ANSWER,
+                })
             })
         })
     })
@@ -4067,7 +4077,120 @@ extern "C" fn loom_pose_evaluate(
         (snapshot, saved),
         (no_input(), 0),
         (output, length),
-        |samples, snapshot, _, out| pose::evaluate(id, samples, snapshot, out),
+        |samples, snapshot, _, out| pose::evaluate(id, samples, snapshot, out, None),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_frame(
+    id: u64,
+    samples: *const LoomPoseSample,
+    count: usize,
+    snapshot: *const LoomRigPose,
+    saved: usize,
+    output: *mut LoomRigPose,
+    globals: *mut Mat4,
+    skins: *mut Mat4,
+    length: usize,
+) -> u32 {
+    guard(FAILED, || {
+        if [globals, skins].iter().any(|&matrices| {
+            overlaps(samples, count, matrices, length)
+                || overlaps(snapshot, saved, matrices, length)
+                || overlaps(output, length, matrices, length)
+        }) || overlaps(globals, length, skins, length)
+        {
+            return REFUSED;
+        }
+        change(
+            (samples, count),
+            (snapshot, saved),
+            (no_input(), 0),
+            (output, length),
+            |samples, snapshot, _, out| {
+                lend_written(globals, length, |globals| {
+                    lend_written(skins, length, |skins| {
+                        let matrices = globals.zip(skins);
+                        matrices.is_some() && pose::evaluate(id, samples, snapshot, out, matrices)
+                    })
+                })
+            },
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_compose(
+    id: u64,
+    local: *const LoomRigPose,
+    globals: *mut Mat4,
+    length: usize,
+) -> u32 {
+    change(
+        (local, length),
+        (no_input(), 0),
+        (no_input(), 0),
+        (globals, length),
+        |local, _, _, globals| pose::compose(id, local, globals),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_skin(
+    id: u64,
+    globals: *const Mat4,
+    skins: *mut Mat4,
+    length: usize,
+) -> u32 {
+    change(
+        (globals, length),
+        (no_input(), 0),
+        (no_input(), 0),
+        (skins, length),
+        |globals, _, _, skins| pose::skin(id, globals, skins),
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_bounds(
+    id: u64,
+    skins: *const Mat4,
+    count: usize,
+    hidden: *const u8,
+    submeshes: usize,
+    output: *mut LoomPoseBounds,
+) -> u32 {
+    fill_from_two(
+        (skins, count),
+        (hidden, submeshes),
+        (output, 1),
+        |skins, hidden, out| {
+            pose::bounds(id, skins, hidden)
+                .map(|bounds| out[0] = bounds)
+                .is_some()
+        },
+    )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_pose_animated_bounds(
+    id: u64,
+    durations: *const f32,
+    clips: usize,
+    radii: *const f32,
+    joints: usize,
+    reach: LoomPoseReach,
+    output: *mut LoomPoseBounds,
+) -> u32 {
+    fill_from_two(
+        (durations, clips),
+        (radii, joints),
+        (output, 1),
+        |durations, radii, out| {
+            pose::animated_bounds(id, durations, radii, reach)
+                .map(|bounds| out[0] = bounds)
+                .is_some()
+        },
     )
 }
 
@@ -4283,6 +4406,11 @@ extern "C" fn loom_shader_metal(id: u64, name: *const u8, count: usize) -> LoomB
 #[unsafe(no_mangle)]
 extern "C" fn loom_shader_wgsl(id: u64) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || shader::source(id, None))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_shader_words(id: u64) -> LoomBridgeAnswer {
+    guard(FAILED_ANSWER, || shader::words(id))
 }
 
 #[unsafe(no_mangle)]
@@ -4679,6 +4807,29 @@ mod tests {
         assert_eq!(loom_span_plan(3, &mark, 1, ptr, 3), 3);
         assert_eq!(output[1], mark);
         assert_eq!(output[3], mark);
+    }
+
+    #[test]
+    fn tab_reorder_keeps_the_selection_if_either_endpoint_is_gone() {
+        for (source, destination, moved) in [(0, 2, 0), (3, 1, 2)] {
+            assert_eq!(loom_tab_reordered_index(1, source, destination, 4), moved);
+            assert_eq!(loom_tab_reordered_index(1, source, destination, 2), 1);
+        }
+        assert_eq!(loom_tab_reordered_index(0, 0, 2, 0), 0);
+        assert_eq!(loom_tab_reordered_index(1, -1, 2, 4), 1);
+        assert_eq!(loom_tab_reordered_index(1, 3, -1, 4), 1);
+        assert_eq!(loom_tab_reordered_index(-1, 0, 2, 4), -1);
+    }
+
+    #[test]
+    fn reel_calls_leave_refused_buffers_untouched() {
+        let mut output = [17u64, 42];
+        let numbers = output.as_mut_ptr();
+        let bytes = numbers.cast::<u8>().wrapping_add(3);
+        assert_eq!(loom_reel_show(1, bytes, 8, 4, 4, true, false, numbers, 2).count, 0);
+        assert_eq!(output, [17, 42]);
+        assert!(!loom_reel_delivered(1, 4, bytes, 8, numbers, 2));
+        assert_eq!(output, [17, 42]);
     }
 
     #[test]
@@ -7337,6 +7488,68 @@ extern "C" fn loom_glass_program(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn loom_reel_show(element: u64, name: *const u8, length: usize, width: u32, height: u32, is_shown: bool, is_reduced: bool, numbers: *mut u64, count: usize) -> LoomReel {
+    guard(LoomReel::default(), || {
+        if count == 0 || overlaps(name, length, numbers, count) {
+            return LoomReel::default();
+        }
+        lend(name, length, |name| {
+            lend_mut(numbers, count, |numbers| {
+                let (Some(Ok(name)), Some(numbers)) = (name.map(std::str::from_utf8), numbers) else { return LoomReel::default() };
+                reels::show(element, name, width, height, is_shown, is_reduced, numbers)
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_forget(element: u64) {
+    guard((), || reels::forget(element));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_take_ask(key: *mut u8, length: usize) -> LoomReelAsk {
+    guard(LoomReelAsk::default(), || lend_mut(key, length, |key| key.map(reels::take_ask).unwrap_or_default()))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_opened(key: *const u8, length: usize, width: u32, height: u32, frames: usize, rate: u32, tintable: bool) {
+    guard((), || {
+        lend(key, length, |key| {
+            let info = (frames > 0).then_some(loom_motion::FrameInfo { width, height, frames, rate, tintable });
+            if let Some(key) = key {
+                reels::opened(key, info);
+            }
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_delivered(request: u64, row_bytes: usize, bytes: *const u8, length: usize, numbers: *mut u64, count: usize) -> bool {
+    guard(false, || {
+        if count == 0 || overlaps(bytes, length, numbers, count) {
+            return false;
+        }
+        lend(bytes, length, |bytes| {
+            lend_mut(numbers, count, |numbers| {
+                let (Some(bytes), Some(numbers)) = (bytes, numbers) else { return false };
+                reels::delivered(request, row_bytes, bytes, numbers)
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_failed(request: u64) {
+    guard((), || reels::failed(request));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn loom_reel_released(numbers: *mut u64, count: usize) -> usize {
+    guard(0, || lend_mut(numbers, count, |numbers| numbers.map(reels::released).unwrap_or_default()))
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn loom_aseprite_read(source: *const u8, length: usize) -> LoomBridgeAnswer {
     guard(FAILED_ANSWER, || lend(source, length, aseprite::read))
 }
@@ -7618,6 +7831,71 @@ mod editor_selection {
                 let metrics = editing::PageMetrics { used_height, visible_height, line_height };
                 let (point, _) = editing::vertical_goal(caret, goal, down, page, metrics);
                 Goal { x: point.x, y: point.y }
+            };
+    }
+}
+
+mod token_renderer {
+    use super::{ControlRect, Number, c_char, fill_from_two, guard, readable_empty, shown_string};
+    use loom_runtime::controls::{token_input::{self, Label, PreviousPart}, tokens::Key};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Slot {
+        part: u32,
+        frame: ControlRect,
+        title: ControlRect,
+        clear: ControlRect,
+    }
+
+    numbers!(PreviousPart Label Slot);
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Strip {
+        input: ControlRect,
+        height: f64,
+        last: u32,
+        added: bool,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Scroll {
+        overflow: f64,
+        origin: f64,
+        reveal: f64,
+    }
+
+    control_calls! {
+        fn loom_chip_strip(previous: *const PreviousPart, before: usize, labels: *const Label, count: usize,
+                           last: u32, width: f64, mirrored: bool, output: *mut Slot, capacity: usize)
+            -> Strip = Strip::default(), {
+                if capacity != count { return Strip::default(); }
+                let mut strip = Strip::default();
+                let out = if count == 0 { std::ptr::NonNull::dangling().as_ptr() } else { output };
+                fill_from_two((readable_empty(previous, before), before), (readable_empty(labels, count), count),
+                              (out, capacity), |previous, labels, output| {
+                    let placed = token_input::render_strip(previous, labels, last, width, mirrored, |i, part, frame, title, clear| {
+                        output[i] = Slot { part, frame: frame.into(), title: title.into(), clear: clear.into() };
+                    });
+                    strip = Strip { input: placed.input.into(), height: placed.height, last: placed.last, added: placed.added };
+                    true
+                });
+                strip
+            };
+        fn loom_chip_scroll(height: f64, padding: f64, top: f64, visible: f64, offset: f64, y: f64)
+            -> Scroll = Scroll::default(), {
+                let (offset, overflow) = token_input::scroll(height, padding, visible, offset);
+                Scroll { overflow, origin: top - offset, reveal: token_input::reveal(offset, overflow, top, y, visible) }
+            };
+        fn loom_chip_key(name: *const c_char, length: usize, mirrored: bool, selected: bool, empty: bool, rtl: bool)
+            -> u8 = 0, match shown_string(name.cast(), length, |name| token_input::step_key(name, mirrored, selected, empty, || rtl)).flatten() {
+                Some(Key::Left) => 1,
+                Some(Key::Right) => 2,
+                Some(Key::Backspace) => 3,
+                Some(Key::Newline) => 4,
+                None => 0,
             };
     }
 }
@@ -8269,6 +8547,60 @@ extern "C" fn loom_menu_size(width: f64, height: f64, min: f64, max: f64, screen
     })
 }
 
+mod token_layout {
+    use super::{ControlRect, Number, guard, lend_written};
+    use loom_runtime::controls::{Point, tokens::{self, Motion, Resize, Slot}};
+
+    numbers!(Slot);
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Chip {
+        width: f64, height: f64, title: ControlRect, clear: ControlRect,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Editor {
+        frame: ControlRect, x: f64, y: f64,
+    }
+
+    fn editor(end: Point, width: f64) -> Editor {
+        let (frame, hint) = tokens::editor(end, width);
+        Editor { frame: frame.into(), x: hint.x, y: hint.y }
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Layout {
+        x: f64, y: f64, height: f64, editor: Editor,
+        fresh: Motion, kept: Motion, opacity: f32,
+    }
+
+    control_calls! {
+        fn loom_token_layout(slots:*mut Slot,count:usize,width:f64,animated:bool,reduced:bool) -> Layout = Layout::default(), {
+            lend_written(slots, count, |rows| {
+                if count != 0 && rows.is_none() { return Layout::default() }
+                let rows = rows.unwrap_or_default();
+                let end = tokens::place(rows, width);
+                Layout {
+                    x: end.x, y: end.y, height: tokens::content_height(end), editor: editor(end, width),
+                    fresh: Motion::new(true, animated, reduced), kept: Motion::new(false, animated, reduced),
+                    opacity: if rows.is_empty() { 1. } else { 0. },
+                }
+            })
+        };
+        fn loom_token_chip(width:f64,height:f64,clear_width:f64,clear_height:f64,rasterized:bool) -> Chip = Chip::default(), {
+            let chip = tokens::chip(Point { x: width, y: height }, Point { x: clear_width, y: clear_height }, rasterized);
+            Chip { width: chip.size.x, height: chip.size.y, title: chip.title.into(), clear: chip.clear.into() }
+        };
+        fn loom_token_editor(x:f64,y:f64,width:f64) -> Editor = Editor::default(), editor(Point { x, y }, width);
+        fn loom_token_transition(fresh:bool,animated:bool,reduced:bool) -> Motion = Motion::default(), Motion::new(fresh, animated, reduced);
+        fn loom_token_resize(content:f64,previous:f64,first:bool,animated:bool) -> Resize = Resize::default(),
+            tokens::resize(content, (!first).then_some(previous), animated);
+    }
+}
+
 mod token_input {
     use super::{ControlRect, guard, lend_optional, lend_written};
     use loom_runtime::controls::{Point, tokens::{self, Action, Caret, Click, Difference, Field, Hit, Ink, Key, Press, Scroll}};
@@ -8565,6 +8897,7 @@ extern "C" fn loom_access_named(name: *const u8, length: usize) -> u8 {
 }
 
 use crate::tab_lens as tab;
+use loom_runtime::controls::tabs;
 
 numbers!(tab::Pixels);
 
@@ -8576,6 +8909,9 @@ fn tab_times<T: Default>(values: *const f64, count: usize, work: impl FnOnce(&[f
 }
 
 control_calls! {
+    fn loom_tab_reordered_index(index:isize, source:isize, destination:isize, count:isize) -> isize = index,
+        if index < 0 || source < 0 || destination < 0 || count <= 0 { index }
+        else { tabs::reordered_index(index as usize, source as usize, destination as usize, count as usize) as isize };
     fn loom_tab_motion_new(tabs:bool) -> LoomBridgeAnswer = FAILED_ANSWER, tab::new(tabs);
     fn loom_tab_motion_copy(id:u64) -> LoomBridgeAnswer = FAILED_ANSWER, tab::copy(id);
     fn loom_tab_motion_follows(id:u64, tabs:bool) -> () = (), tab::with(id, |s| s.follows_tabs = tabs);
