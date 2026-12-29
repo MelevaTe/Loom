@@ -68,9 +68,9 @@ public final class LoomMenuPresenter {
         }
 
         func contains(_ screenPoint: CGPoint) -> Bool { surface.contains(screenPoint) }
-        func target(_ row: Int, holding receipt: Value? = nil) -> (rect: CGRect, receipt: Value)? {
+        func target(_ row: Int, holding receipt: Value? = nil, afterReveal: Bool = false) -> (rect: CGRect, receipt: Value)? {
             if receipt != .bool(true), let page = content.presentedPage, (try? page.scope(presented: true)) == nil { content.updateNow() }
-            return try? content.popoverTarget("menu.\(row)", holding: receipt)
+            return try? content.popoverTarget("menu.\(row)", holding: receipt, afterReveal: afterReveal)
         }
     }
 
@@ -583,10 +583,9 @@ public final class LoomMenuPresenter {
 
     private func presentSubmenu(from level: Level, row: Int, focus: LoomMenuSubtree.SubmenuFocus) {
         presentSubmenu(from: level, row: row)
-        if let child = levels.last {
-            let first = loom_menu_child_focus(focus == .keyboard, row, child.parentRow ?? -1, child.entries.map(\.menuFlags), child.entries.count, style.keyboardSubmenus)
-            if first != -2 { select(child, first < 0 ? nil : first) }
-        }
+        guard let child = levels.last else { return }
+        let first = loom_menu_child_focus(focus == .keyboard, row, child.parentRow ?? -1, child.entries.map(\.menuFlags), child.entries.count, style.keyboardSubmenus)
+        if first != -2 { select(child, first < 0 ? nil : first) }
     }
 
     func presentSubmenu(from level: Level, row: Int) {
@@ -594,9 +593,10 @@ public final class LoomMenuPresenter {
         let current = levels.dropFirst(index + 1).first?.parentRow, plan = loom_menu_child(isClosed, index, levels.count, current ?? -1, row, level.entries.count)
         guard plan != 0 else { return }
         if plan == 2 { dismiss(from: index + 1) }
-        guard hasSourceWindow, let screen = level.window.menuScreen ?? parentWindow?.menuScreen ?? .main, let target = level.target(row) else { close(); return }
         let entry = level.entries[row]
         let source = loom_menu_child_source(entry.submenu.isEmpty, entry.loadSubmenu != nil, level.loading?.row ?? -1, row)
+        let reveal = source == 1 && (level.selected != row || level.content.firstScroll().flatMap(level.content.scrollFlight) != nil)
+        guard hasSourceWindow, let screen = level.window.menuScreen ?? parentWindow?.menuScreen ?? .main, let target = level.target(row, afterReveal: reveal) else { close(); return }
         if source != 1 {
             guard let load = entry.loadSubmenu, source == 2 else { return }
             let pending = LoomMenuSubtree.SubmenuLoad(row: row, entry: entry, keyboardRevision: keyboardRevision)
@@ -616,7 +616,7 @@ public final class LoomMenuPresenter {
         let child = makeLevel(entry.submenu, screen: screen, parentRow: row, source: entry.source)
         child.way = LoomMenuWay(from: LoomMenuScreen.pointer)
         select(level, row)
-        guard let itemRect = level.target(row, holding: target.receipt)?.rect else { close(); return }
+        guard let itemRect = level.target(row, holding: target.receipt, afterReveal: reveal)?.rect else { close(); return }
         let itemScreen = level.content.screenRect(itemRect), itemSize = itemRect.size
         let proposed = LoomMenuPlacement.submenuFrame(item: itemScreen, itemSize: itemSize,
                                                       size: child.surface.frame.size, rtl: LoomView.interfaceRightToLeft)

@@ -17,10 +17,10 @@ extension LoomView {
         }
     }
 
-    func popoverTarget(_ id: String, holding receipt: Value? = nil) throws -> (rect: CGRect, receipt: Value) {
+    func popoverTarget(_ id: String, holding receipt: Value? = nil, afterReveal: Bool = false) throws -> (rect: CGRect, receipt: Value) {
         guard !isHiddenOrHasHiddenAncestor else { throw LoomPageFailure.absent }
         guard let page = presentedPage else { throw LoomPageFailure.pending }
-        let slide = pageSlide
+        let slide: (Value, Double) = afterReveal ? (.string("reveal"), Double(themeScale)) : pageSlide
         func handle(_ generation: UInt64, _ identity: UInt64) -> Value { .list([.int(Int(truncatingIfNeeded: generation)), .int(Int(truncatingIfNeeded: identity))]) }
         var scope = receipt ?? (runtime.isHandlingDirectInput ? .string("opening") : .null)
         #if os(macOS) && !LOOM_PORTABLE

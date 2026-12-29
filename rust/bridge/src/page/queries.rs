@@ -2047,7 +2047,19 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 w.u64(snapshot.session.instances().get(at as usize)?.identity.0)?;
             }
             *reason = Reason::Absent;
-            let f = page.visible_frame(at, slide(scroll, distance)?, 0.).ok()??;
+            let projection = if let Input::Text("reveal") = scroll {
+                let scale = number(distance).filter(|s| s.is_finite() && *s > 0.)?;
+                let layout = snapshot.layout;
+                let aim = loom_runtime::layout::request::Aim::Centered(scale);
+                layout.destination(aim, layout.element(at as usize)?, None).and_then(|goal| {
+                    let instance = layout.instance(goal.scroll)?;
+                    let distance = goal.offset - layout.layout.tree.offset(goal.scroll).y;
+                    Some(loom_runtime::page::Scroll { instance, distance })
+                })
+            } else {
+                slide(scroll, distance)?
+            };
+            let f = page.visible_frame(at, projection, 0.).ok()??;
             w.floats(&[f.x, f.y, f.width, f.height])?;
         }
         [Input::Text("highlighted")] => {
@@ -3286,6 +3298,41 @@ VStack(spacing: 0) {
         assert!(answer(id, guard.as_mut().unwrap(), &[Input::Text("popoverAnchor"), Input::Text("sticker"), scroll, Input::Double(0.), Input::List(&receipt)], &mut reason).is_none());
         assert!(matches!(reason, Reason::Stale));
         drop(guard);
+        assert!(crate::free(id));
+    }
+
+    #[test]
+    fn a_submenu_can_measure_the_revealed_row_without_moving_the_list() {
+        let id = test_page(r#"state swapped = false
+            ZStack(alignment: .topLeading) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Rect().frame(width: 160, height: 560)
+                        if swapped { Rect().frame(width: 160, height: 28).id("menu.20") }
+                        else { Rect().frame(width: 160, height: 28).id("menu.20") }
+                        Rect().frame(width: 160, height: 252)
+                    }
+                }.frame(width: 160, height: 280)
+            }.fillWidth().fillHeight()"#);
+        let present = || {
+            let revision = crate::with_page_snapshot(id, |s| s.revision).unwrap();
+            assert!(super::super::page_presented(id, revision));
+        };
+        let anchor = |scroll, receipt| query(id, &[Input::Text("popoverAnchor"), Input::Text("menu.20"), scroll, Input::Int(2), receipt]);
+        let reveal = |receipt| anchor(Input::Text("reveal"), receipt);
+        assert!(reveal(Input::Null).is_none());
+        present();
+        assert!(anchor(Input::Null, Input::Null).is_none());
+        let row = reveal(Input::Null).unwrap();
+        let number = |at| f64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+        assert_eq!([16, 24, 32, 40].map(number), [0., 126., 160., 28.]);
+        let held = [Input::Int(id as i64), Input::Int(i64::from_le_bytes(row[8..16].try_into().unwrap()))];
+        assert_eq!(reveal(Input::List(&held)).as_ref(), Some(&row));
+        assert!(anchor(Input::Null, Input::Null).is_none());
+        crate::page::motion_tests::change(id, 2., true);
+        present();
+        assert!(reveal(Input::List(&held)).is_none());
+        assert!(reveal(Input::Null).is_some());
         assert!(crate::free(id));
     }
 
